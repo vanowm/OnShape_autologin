@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OnShape auto-login
 // @namespace    V@no
-// @version      26.2.8
+// @version      26.2.8-235655
 // @description  Enables auto-login to OnShape
 // @author       V@no
 // @match        https://cad.onshape.com/*
@@ -17,8 +17,7 @@
 {
 	"use strict";
 
-	const VERSION = "26.2.8";
-	// User-configurable behavior persisted in GM storage.
+	const VERSION = "26.2.8-235655";
 	/**
 	 * @typedef {Object} AutoLoginOptions
 	 * @property {boolean} autofillEmail
@@ -41,7 +40,6 @@
 	 * Greasemonkey menu bindings.
 	 * @type {{register: () => void, autofillEmail: number|null, autofillPassword: number|null}}
 	 */
-	// Greasemonkey menu registration with live ON/OFF toggles.
 	const menu = {
 		register: () =>
 		{
@@ -73,15 +71,14 @@
 	/**
 	 * Clears all stored credentials and encryption key.
 	 */
-	// Stored data reset helper (encryption key + credentials + autologin flag).
-	const clearData = () => GM_deleteValues(["k", "e", "p", "a"]);
+	const clearData = () => GM_deleteValues(["k", "e", "p"]);
 	/**
 	 * Generate a random hex key.
 	 * @param {number} [size=32]
 	 * @returns {string}
 	 */
-	// Random key generator used to derive AES key material.
 	const randomKey = (size = 32) => [...crypto.getRandomValues(new Uint8Array(size))].map(b => b.toString(16).padStart(2, "0")).join("");
+	let autologin = localStorage.getItem("autologin");
 	/**
 	 * Returns a persistent random key used for encryption.
 	 * @param {boolean} [n] Force regeneration when true.
@@ -90,17 +87,16 @@
 	const getKey = n =>
 	{
 		let key = GM_getValue("k");
-		if (n || !key || localStorage.getItem("autologin") !== GM_getValue("a"))
+		if (n || !key || !autologin)
 		{
-	// Text <-> bytes helpers for WebCrypto.
-	const enc = new TextEncoder();
-	const dec = new TextDecoder();
+			clearData();
+			key = randomKey();
+			autologin = randomKey();
 		}
 		GM_setValue("k", key);
-		return key;
+		return key + autologin;
 	};
 	getKey();
-	let email = GM_getValue("e");
 
 	const enc = new TextEncoder();
 	const dec = new TextDecoder();
@@ -111,7 +107,6 @@
 	 * @param {Uint8Array} salt
 	 * @returns {Promise<CryptoKey>}
 	 */
-	// PBKDF2 -> AES-GCM key derivation.
 	const deriveKey = async (password, salt) => {
 		const baseKey = await crypto.subtle.importKey(
 			"raw", enc.encode(password), "PBKDF2", false, ["deriveKey"]
@@ -131,7 +126,6 @@
 	 * @param {string} plainText
 	 * @returns {Promise<string>}
 	 */
-	// Encrypts string to Base64 payload (salt + iv + ciphertext).
 	const encryptString = async (plainText) => {
 		const salt = crypto.getRandomValues(new Uint8Array(16));
 		const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -150,7 +144,6 @@
 	 * @param {string} b64
 	 * @returns {Promise<string|null>}
 	 */
-	// Decrypts Base64 payload to string or null on failure.
 	const decryptString = async (b64) => {
 		let result;
 		try
@@ -178,7 +171,6 @@
 	 * @param {HTMLInputElement|HTMLTextAreaElement} element
 	 * @param {string} value
 	 */
-	// Uses native value setter to trigger Angular/React listeners.
 	const setNativeValue = (element, value) =>
 	{
 		const descriptor = Object.getOwnPropertyDescriptor(element.__proto__, "value");
@@ -192,8 +184,7 @@
 	};
 
 	let elEmail = document.querySelector("input[name=username]");
-	// Cached DOM nodes for the login form.
-	const formSelector = "form[name=osForm]"; // OnShape login form
+	const formSelector = "form[name=osForm]";
 	let elSignInForm = document.querySelector("username-password > " + formSelector);
 
 	/**
@@ -209,10 +200,11 @@
 			const node = mutation.target;
 			if (!document.body.classList.contains("al-logout"))
 			{
-				const elLogout = node.querySelector("a[data-automation=sign-out-button]");
+				const elLogout = node.querySelector("a[data-automation=sign-out-button]:not(.al-processed)");
 				if (elLogout)
 				{
 					document.body.classList.add("al-logout");
+					elLogout.classList.add("al-processed");
 					elLogout.addEventListener("click", () =>
 					{
 						console.log("Logged out, clearing data");
@@ -226,7 +218,7 @@
 
 			if (elSignInForm)
 			{
-				if (options.autofillEmail && email && !elSignInForm.classList.contains("al-email"))
+				if (options.autofillEmail && !elSignInForm.classList.contains("al-email"))
 				{
 					elEmail = node.querySelector("input[name=username]:not(.al-processed)") || elEmail;
 					if (elEmail)
@@ -270,9 +262,7 @@
 							return;
 
 						getKey(true);
-						const autologin = randomKey(16);
 						localStorage.setItem("autologin", autologin);
-						GM_setValue("a", autologin);
 						if (options.autofillEmail)
 							GM_setValue("e", await encryptString(evt.target.form.elements.email.value));
 
