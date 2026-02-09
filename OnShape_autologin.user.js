@@ -1,9 +1,10 @@
 // ==UserScript==
 // @name         OnShape auto-login
 // @namespace    V@no
-// @version      26.2.8-235655
+// @version      26.2.9
 // @description  Enables auto-login to OnShape
 // @author       V@no
+// @license      MIT
 // @match        https://cad.onshape.com/*
 // @match        https://cad.onshape.com/*?*
 // @icon         https://cad.onshape.com/favicon.png
@@ -17,7 +18,7 @@
 {
 	"use strict";
 
-	const VERSION = "26.2.8-235655";
+	const VERSION = "26.2.9";
 	/**
 	 * @typedef {Object} AutoLoginOptions
 	 * @property {boolean} autofillEmail
