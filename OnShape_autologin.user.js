@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OnShape auto-login
 // @namespace    V@no
-// @version      26.2.9
+// @version      26.2.22
 // @description  Enables auto-login to OnShape
 // @author       V@no
 // @license      MIT
@@ -18,7 +18,8 @@
 {
 	"use strict";
 
-	const VERSION = "26.2.9";
+	const VERSION = "26.2.22";
+	const prefix = "OnShape auto-login:";
 	/**
 	 * @typedef {Object} AutoLoginOptions
 	 * @property {boolean} autofillEmail
@@ -72,27 +73,33 @@
 	/**
 	 * Clears all stored credentials and encryption key.
 	 */
-	const clearData = () => GM_deleteValues(["k", "e", "p"]);
+	const clearData = () =>
+	{
+		console.trace(prefix, "Clearing stored credentials");
+		GM_deleteValues(["k", "e", "p"]);
+	};
 	/**
 	 * Generate a random hex key.
 	 * @param {number} [size=32]
 	 * @returns {string}
 	 */
 	const randomKey = (size = 32) => [...crypto.getRandomValues(new Uint8Array(size))].map(b => b.toString(16).padStart(2, "0")).join("");
-	let autologin = localStorage.getItem("autologin");
 	/**
 	 * Returns a persistent random key used for encryption.
-	 * @param {boolean} [n] Force regeneration when true.
+	 * @param {boolean} [newKey] Force regeneration when true.
 	 * @returns {string}
 	 */
-	const getKey = n =>
+	const getKey = newKey =>
 	{
 		let key = GM_getValue("k");
-		if (n || !key || !autologin)
+		let autologin = localStorage.getItem("autologin");
+		if (newKey || !key || !autologin)
 		{
+			console.log(prefix, "Generating new encryption key", newKey ? "(forced)" : "", "key:", key, "autologin:", autologin);
 			clearData();
 			key = randomKey();
 			autologin = randomKey();
+			localStorage.setItem("autologin", autologin);
 		}
 		GM_setValue("k", key);
 		return key + autologin;
@@ -132,7 +139,7 @@
 		const iv = crypto.getRandomValues(new Uint8Array(12));
 		const key = await deriveKey(getKey(), salt);
 		const cipher = await crypto.subtle.encrypt(
-			{ name: "AES-GCM", iv },
+			{ name: key.algorithm.name, iv },
 			key,
 			enc.encode(plainText)
 		);
@@ -155,13 +162,14 @@
 			const cipher = data.slice(28);
 			const key = await deriveKey(getKey(), salt);
 			result = await crypto.subtle.decrypt(
-				{ name: "AES-GCM", iv },
+				{ name: key.algorithm.name, iv },
 				key,
 				cipher
 			);
 		}
-		catch
+		catch (err)
 		{
+			console.log(prefix, err);
 			return null;
 		}
 		return dec.decode(result);
@@ -184,10 +192,9 @@
 		element.dispatchEvent(new Event("change", { bubbles: true }));
 	};
 
-	let elEmail = document.querySelector("input[name=username]");
+	let elEmailLoaded = document.querySelector("input[name=username]");
 	const formSelector = "form[name=osForm]";
 	let elSignInForm = document.querySelector("username-password > " + formSelector);
-
 	/**
 	 * Watches for login form nodes, handles autofill and storage updates.
 	 */
@@ -208,31 +215,36 @@
 					elLogout.classList.add("al-processed");
 					elLogout.addEventListener("click", () =>
 					{
-						console.log("Logged out, clearing data");
+						console.log(prefix, "Logged out, clearing data");
 						clearData();
 					});
+					console.log(prefix, "Found logout button, will clear data on click");
 				}
 			}
+			if (!options.autofillEmail && !options.autofillPassword)
+				continue;
+
 			//we can't just use found form, because it can be replaced with a new one
 			if (node.matches(formSelector))
 				elSignInForm = node;
 
-			if (elSignInForm)
+			if (!elSignInForm)
+				continue;
+
+			if (options.autofillEmail)
 			{
-				if (options.autofillEmail && !elSignInForm.classList.contains("al-email"))
+				const elEmail = node.querySelector("input[name=username]:not(.al-processed)") || elEmailLoaded;
+				if (elEmail)
 				{
-					elEmail = node.querySelector("input[name=username]:not(.al-processed)") || elEmail;
-					if (elEmail)
+					elEmailLoaded = null;
+					elEmail.classList.add("al-processed");
+					const e = GM_getValue("e");
+					const email = e ? await decryptString(e) : null;
+					if (email)
 					{
+
 						elSignInForm?.classList.add("al-email");
-						elEmail.classList.add("al-processed");
-						console.log("Autofill email");
-						const email = await decryptString(GM_getValue("e"));
-						if (!email)
-						{
-							clearData();
-							continue;
-						}
+						console.log(prefix, "Autofill email:", `"${email}"`);
 						setNativeValue(elEmail, email);
 						elEmail.dispatchEvent(new KeyboardEvent("keypress", {
 							key: "Enter",
@@ -242,58 +254,60 @@
 							bubbles: true,
 							cancelable: true
 						}));
-						continue;
 					}
+					else
+						console.log(prefix, "No email to autofill");
+
 				}
-				const elPassword = document.querySelector("#password-input-sigin:not(.al-processed)");
-				if (elPassword)
+			}
+			const elSignInButton = document.querySelector(".os-signin-button[disabled]");
+			if (elSignInButton)
+			{
+				console.log(prefix, "Enabling signin button");
+				elSignInButton.disabled = false;
+			}
+			const elPassword = document.querySelector("input[name=password]:not(.al-processed)");
+			if (!elPassword)
+				continue;
+
+			console.log(prefix, "Found password input");
+
+			elPassword.classList.add("al-processed");
+			elPassword.addEventListener("input", async evt =>
+			{
+				if (!evt.target.value)
+					return;
+
+				getKey(true, true);
+				if (options.autofillEmail)
 				{
-					const elSignInButton = document.querySelector(".os-signin-button");
-					if (elSignInButton)
-					{
-						console.log("Enabling signin button");
-						elSignInButton.disabled = false;
-					}
-					console.log("Found password input");
-
-					elPassword.classList.add("al-processed");
-					elPassword.addEventListener("input", async evt =>
-					{
-						if (!evt.target.value)
-							return;
-
-						getKey(true);
-						localStorage.setItem("autologin", autologin);
-						if (options.autofillEmail)
-							GM_setValue("e", await encryptString(evt.target.form.elements.email.value));
-
-						if (options.autofillPassword)
-						{
-							GM_setValue("p", await encryptString(evt.target.value));
-							elSignInButton?.click();
-						}
-
-					});
-					elSignInForm.classList.add("al-password");
-					const password = GM_getValue("p");
-					if (options.autofillPassword && password)
-					{
-						const decryptedPassword = await decryptString(password);
-						if (!decryptedPassword)
-						{
-							clearData();
-							return;
-						}
-						console.log("Autofill password");
-						setNativeValue(elPassword, decryptedPassword);
-					}
-
+					GM_setValue("e", await encryptString(evt.target.form.elements.email.value));
+					// console.log(prefix, "Stored email:", `"${evt.target.form.elements.email.value}"`);
 				}
-				if (elEmail || elPassword)
+
+				if (options.autofillPassword)
 				{
-					elSignInForm.classList.add("al-processed");
-					elSignInForm = null;
+					GM_setValue("p", await encryptString(evt.target.value));
+					// console.log(prefix, "Stored password");
+					elSignInButton?.click();
+					console.log(prefix, "Clicked sign-in button");
 				}
+
+			});
+			const p = GM_getValue("p");
+			const password = options.autofillPassword && p ? await decryptString(p) : null;
+			if (options.autofillPassword && !password)
+				console.log(prefix, "No password to autofill");
+			else
+			{
+				console.log(prefix, "Autofill password");
+				setNativeValue(elPassword, password);
+			}
+
+			if (elEmailLoaded || elPassword)
+			{
+				// elSignInForm.classList.add("al-processed");
+				elSignInForm = null;
 			}
 		}
 
@@ -341,5 +355,10 @@
 		attributeFilter: ["data-os-theme", "data-bs-theme"],
 		attributeOldValue: true
 	});
-	console.log(`OnShape auto-login v${VERSION} loaded`);
+	if (options.isDarkModeOS)
+		document.body.setAttribute("data-os-theme", options.isDarkModeOS);
+
+	if (options.isDarkModeBS)
+		document.body.setAttribute("data-bs-theme", options.isDarkModeBS);
+	console.log(`OnShape auto-login v${VERSION} loaded`, "https://greasyfork.org/en/scripts/565664");
 }
