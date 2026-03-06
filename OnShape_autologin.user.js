@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OnShape auto-login
 // @namespace    V@no
-// @version      26.2.22
+// @version      26.3.3-010212
 // @description  Enables auto-login to OnShape
 // @author       V@no
 // @license      MIT
@@ -18,7 +18,7 @@
 {
 	"use strict";
 
-	const VERSION = "26.2.22";
+	const VERSION = "26.3.3-010212";
 	const prefix = "OnShape auto-login:";
 	/**
 	 * @typedef {Object} AutoLoginOptions
@@ -84,6 +84,66 @@
 	 * @returns {string}
 	 */
 	const randomKey = (size = 32) => [...crypto.getRandomValues(new Uint8Array(size))].map(b => b.toString(16).padStart(2, "0")).join("");
+	const KEY_ROTATE_LOCK = "autologin_key_rotation_lock";
+	const KEY_ROTATE_LOCK_TTL = 5000;
+	/**
+	 * Try to acquire cross-tab key rotation lock.
+	 * @returns {string|null}
+	 */
+	const acquireRotationLock = () =>
+	{
+		const token = randomKey(12);
+		const now = Date.now();
+		const lockRaw = localStorage.getItem(KEY_ROTATE_LOCK);
+		if (lockRaw)
+		{
+			try
+			{
+				const lock = JSON.parse(lockRaw);
+				if (lock?.token && lock.expires > now)
+					return null;
+			}
+			catch (err)
+			{
+				console.log(prefix, "Invalid rotation lock format, resetting", err);
+			}
+		}
+
+		localStorage.setItem(KEY_ROTATE_LOCK, JSON.stringify({ token, expires: now + KEY_ROTATE_LOCK_TTL }));
+
+		try
+		{
+			const lock = JSON.parse(localStorage.getItem(KEY_ROTATE_LOCK) || "{}");
+			if (lock.token !== token)
+				return null;
+		}
+		catch (_err)
+		{
+			return null;
+		}
+
+		return token;
+	};
+	/**
+	 * Release cross-tab key rotation lock.
+	 * @param {string|null} token
+	 */
+	const releaseRotationLock = token =>
+	{
+		if (!token)
+			return;
+
+		try
+		{
+			const lock = JSON.parse(localStorage.getItem(KEY_ROTATE_LOCK) || "{}");
+			if (lock.token === token)
+				localStorage.removeItem(KEY_ROTATE_LOCK);
+		}
+		catch (_err)
+		{
+			localStorage.removeItem(KEY_ROTATE_LOCK);
+		}
+	};
 	/**
 	 * Returns a persistent random key used for encryption.
 	 * @param {boolean} [newKey] Force regeneration when true.
@@ -93,16 +153,44 @@
 	{
 		let key = GM_getValue("k");
 		let autologin = localStorage.getItem("autologin");
-		if (newKey || !key || !autologin)
+		if (!(newKey || !key || !autologin))
 		{
-			console.log(prefix, "Generating new encryption key", newKey ? "(forced)" : "", "key:", key, "autologin:", autologin);
-			clearData();
-			key = randomKey();
-			autologin = randomKey();
-			localStorage.setItem("autologin", autologin);
+			GM_setValue("k", key);
+			return key + autologin;
 		}
-		GM_setValue("k", key);
-		return key + autologin;
+
+		const lockToken = acquireRotationLock();
+		if (!lockToken)
+		{
+			key = GM_getValue("k");
+			autologin = localStorage.getItem("autologin");
+			if (key && autologin)
+			{
+				GM_setValue("k", key);
+				return key + autologin;
+			}
+			console.log(prefix, "Rotation lock held by another tab; proceeding without lock fallback");
+		}
+
+		try
+		{
+			key = GM_getValue("k");
+			autologin = localStorage.getItem("autologin");
+			if (newKey || !key || !autologin)
+			{
+				console.log(prefix, "Generating new encryption key", newKey ? "(forced)" : "", "key:", key, "autologin:", autologin);
+				clearData();
+				key = randomKey();
+				autologin = randomKey();
+				localStorage.setItem("autologin", autologin);
+			}
+			GM_setValue("k", key);
+			return key + autologin;
+		}
+		finally
+		{
+			releaseRotationLock(lockToken);
+		}
 	};
 	getKey();
 
@@ -191,6 +279,22 @@
 		element.dispatchEvent(new Event("input", { bubbles: true }));
 		element.dispatchEvent(new Event("change", { bubbles: true }));
 	};
+	/**
+	 * Persist username/email field value when available.
+	 * @param {HTMLFormElement|null|undefined} form
+	 */
+	const saveEmail = async form =>
+	{
+		if (!options.autofillEmail)
+			return;
+
+		const emailValue = form?.elements?.username?.value || form?.querySelector("input[name=username]")?.value;
+		if (!emailValue)
+			return;
+
+		GM_setValue("e", await encryptString(emailValue));
+		// console.log(prefix, "Stored email:", `"${emailValue}"`);
+	};
 
 	let elEmailLoaded = document.querySelector("input[name=username]");
 	const formSelector = "form[name=osForm]";
@@ -238,6 +342,14 @@
 				{
 					elEmailLoaded = null;
 					elEmail.classList.add("al-processed");
+					elEmail.addEventListener("input", async evt =>
+					{
+						await saveEmail(evt.target.form);
+					});
+					elEmail.addEventListener("change", async evt =>
+					{
+						await saveEmail(evt.target.form);
+					});
 					const e = GM_getValue("e");
 					const email = e ? await decryptString(e) : null;
 					if (email)
@@ -277,13 +389,7 @@
 			{
 				if (!evt.target.value)
 					return;
-
-				getKey(true, true);
-				if (options.autofillEmail)
-				{
-					GM_setValue("e", await encryptString(evt.target.form.elements.email.value));
-					// console.log(prefix, "Stored email:", `"${evt.target.form.elements.email.value}"`);
-				}
+				await saveEmail(evt.target.form);
 
 				if (options.autofillPassword)
 				{
